@@ -50,6 +50,8 @@ interface Stroke {
   palette: SculptorPaletteId;
   points: Float32Array;
   length: number;
+  /** Direction of the last drawn span, so the next curve continues it. */
+  heading: Vec3;
 }
 const p = vec(),
   q = vec(),
@@ -58,6 +60,9 @@ const p = vec(),
   binormal = vec(),
   axis = vec();
 const sides = 6;
+/** Longest gap between ribbon points, in view units, before a curve fills it. */
+const maxGap = 0.022;
+const maxFill = 8;
 const circle = new Float32Array(sides * 2);
 for (let i = 0; i < sides; i++) {
   circle[i * 2] = Math.cos((i * TAU) / sides);
@@ -128,12 +133,12 @@ export class AirSculptor {
     rotate(q, this.matrix, p.x / this.zoom, p.y / this.zoom, p.z / this.zoom, true);
     let stroke = this.drawing.get(id);
     if (!stroke) {
-      stroke = { id, palette: this.palette, points: new Float32Array(64), length: 0 };
+      stroke = { id, palette: this.palette, points: new Float32Array(64), length: 0, heading: vec() };
       this.strokes.push(stroke);
       this.drawing.set(id, stroke);
       this.notify();
     }
-    let a = stroke.points;
+    const a = stroke.points;
     const k = stroke.length * 4;
     let r = 0.012;
     if (k) {
@@ -148,16 +153,57 @@ export class AirSculptor {
       const f = 1 - Math.exp(-dt * 58);
       set(q, x + dx * f, y + dy * f, z + dz * f);
       r = 0.6 * a[k - 1] * this.zoom + 0.4 * (0.008 + 0.012 * clamp((dist * f) / dt));
+      this.extend(stroke, x, y, z, a[k - 1], r / this.zoom, dist * f);
+      return;
     }
-    if (k === a.length) {
-      stroke.points = new Float32Array(k * 2);
-      stroke.points.set(a);
-      a = stroke.points;
+    this.push(stroke, q.x, q.y, q.z, r / this.zoom);
+  }
+  /** Curves from the last point (x, y, z) to q with a Hermite span. */
+  private extend(stroke: Stroke, x: number, y: number, z: number, r0: number, r1: number, gap: number) {
+    const { heading } = stroke,
+      dx = q.x - x,
+      dy = q.y - y,
+      dz = q.z - z,
+      span = Math.hypot(dx, dy, dz);
+    // Sharp corners are kept: only a heading that roughly agrees bends the span.
+    const aligned = heading.x * dx + heading.y * dy + heading.z * dz > 0.3 * span;
+    const ax = aligned ? heading.x * span : dx,
+      ay = aligned ? heading.y * span : dy,
+      az = aligned ? heading.z * span : dz;
+    const bx = dx + (dx - ax) * 0.5,
+      by = dy + (dy - ay) * 0.5,
+      bz = dz + (dz - az) * 0.5;
+    const steps = clamp(Math.ceil(gap / maxGap), 1, maxFill);
+    for (let i = 1; i <= steps; i++) {
+      const s = i / steps,
+        s2 = s * s,
+        s3 = s2 * s,
+        a = s3 - 2 * s2 + s,
+        b = s3 - s2,
+        c = 3 * s2 - 2 * s3;
+      this.push(
+        stroke,
+        x + dx * c + ax * a + bx * b,
+        y + dy * c + ay * a + by * b,
+        z + dz * c + az * a + bz * b,
+        r0 + (r1 - r0) * s,
+      );
     }
-    a[k] = q.x;
-    a[k + 1] = q.y;
-    a[k + 2] = q.z;
-    a[k + 3] = r / this.zoom;
+    normalize(set(heading, bx, by, bz));
+  }
+  private push(stroke: Stroke, x: number, y: number, z: number, r: number) {
+    if (this.total >= limit) return;
+    const k = stroke.length * 4;
+    if (k === stroke.points.length) {
+      const grown = new Float32Array(k * 2);
+      grown.set(stroke.points);
+      stroke.points = grown;
+    }
+    const a = stroke.points;
+    a[k] = x;
+    a[k + 1] = y;
+    a[k + 2] = z;
+    a[k + 3] = r;
     stroke.length++;
     this.total++;
   }
@@ -172,6 +218,8 @@ export class AirSculptor {
     const a = stroke.points,
       m = this.matrix,
       z = this.zoom;
+    let ox = 0,
+      oy = 0;
     for (let i = 0; i < stroke.length; i++) {
       const k = i * 4,
         b = Math.max(0, k - 4),
@@ -181,13 +229,21 @@ export class AirSculptor {
         h = palettes[stroke.palette] + i * (stroke.palette === 'prism' ? 0.008 : 0.001);
       if (i === 0 || i === stroke.length - 1) fx.glow(p.x, p.y, p.z, r * 3.5, h, 1);
       if (!i) set(axis, 0, 1, 0);
-      else {
-        fx.beam(q.x, q.y, q.z, p.x, p.y, p.z, r * 4, h, 0.35);
-        set(axis, normal.x, normal.y, normal.z);
-      }
-      set(q, p.x, p.y, p.z);
+      else set(axis, normal.x, normal.y, normal.z);
       if (stroke.length === 1) break;
       normalize(rotate(tangent, m, a[c] - a[b], a[c + 1] - a[b + 1], a[c + 2] - a[b + 2]));
+      // Glow offset: perpendicular to the tangent as projected on screen.
+      const sx = tangent.x * (3 + p.z) - p.x * tangent.z,
+        sy = tangent.y * (3 + p.z) - p.y * tangent.z,
+        sl = Math.hypot(sx, sy),
+        px = ox,
+        py = oy;
+      if (sl > 1e-4) {
+        ox = (-sy / sl) * r * 4;
+        oy = (sx / sl) * r * 4;
+      }
+      if (i) fx.strip(q.x, q.y, q.z, px, py, p.x, p.y, p.z, ox, oy, h, 0.35);
+      set(q, p.x, p.y, p.z);
       if (Math.abs(dot(axis, tangent)) > 0.999)
         set(axis, Math.abs(tangent.x) < 0.8 ? 1 : 0, 0, Math.abs(tangent.x) < 0.8 ? 0 : 1);
       normalize(cross(binormal, tangent, axis));

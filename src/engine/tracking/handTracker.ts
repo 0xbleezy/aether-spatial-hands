@@ -117,7 +117,7 @@ class HandTrack {
   }
 
   /** Runs every render frame, keeping motion fluid between camera frames. */
-  advance(nowMs: number, dt: number, videoAspect: number): void {
+  advance(nowMs: number, dt: number, aspect: number): void {
     const age = (nowMs - this.lastSeenMs) / 1000;
     if (age * 1000 > LOST_GRACE_MS) {
       this.reset();
@@ -134,8 +134,8 @@ class HandTrack {
       joint.z = clamp(joint.z + (value.z - joint.z) * k, -1, 1);
     }
     this.hand.confidence = this.confidence * (1 - clamp((age * 1000) / LOST_GRACE_MS, 0, 1) * 0.6);
-    this.kinematics.update(this.hand, videoAspect, nowMs, dt);
-    this.updateGesture(nowMs, videoAspect);
+    this.kinematics.update(this.hand, aspect, nowMs, dt);
+    this.updateGesture(nowMs, aspect);
   }
 
   reset(): void {
@@ -230,9 +230,15 @@ class HandTrack {
   }
 }
 
+/**
+ * Width of the camera frame in screen-height units. Landmark depth is relative
+ * to the frame width, which the cover crop does not change.
+ */
+let depthAspect = 4 / 3;
+
 /** Distance in aspect-corrected units, so it is identical in every direction. */
 function metricDistance(a: Vec3, b: Vec3, aspect: number): number {
-  return Math.hypot((a.x - b.x) * aspect, a.y - b.y, (a.z - b.z) * aspect * METRIC_Z);
+  return Math.hypot((a.x - b.x) * aspect, a.y - b.y, (a.z - b.z) * depthAspect * METRIC_Z);
 }
 
 /**
@@ -386,16 +392,15 @@ export class HandTrackingController {
 
     const cameraHands = this.cameraHands;
     cameraHands.length = 0;
-    const videoAspect = this.videoAspect();
+    const screenAspect = this.screenAspect();
     for (const track of this.tracks) {
       if (!track.active) continue;
-      track.advance(nowMs, step, videoAspect);
+      track.advance(nowMs, step, screenAspect);
       if (track.active) cameraHands.push(track.hand);
     }
 
     // Always advanced, so a virtual pulse is consumed even if unused.
     const pointerHands = this.pointer.getHands(nowMs, step);
-    const viewportAspect = this.pointer.getViewportAspect() ?? videoAspect;
 
     let hands = cameraHands;
     let mode: TrackingFrame['trackingMode'] = running ? 'mediapipe' : 'idle';
@@ -410,10 +415,10 @@ export class HandTrackingController {
       hands = pointerHands;
       mode = 'pointer';
     } else if (running && !this.hasInferred) {
-      hands = this.opticalFlow.update(this.video, nowMs, step, viewportAspect);
+      hands = this.opticalFlow.update(this.video, nowMs, step, screenAspect);
       mode = 'optical_flow';
     }
-    return this.composeFrame(hands, mode, nowMs, dt, viewportAspect);
+    return this.composeFrame(hands, mode, nowMs, dt, screenAspect);
   }
 
   getPointerFallback(): PointerFallbackController {
@@ -483,6 +488,10 @@ export class HandTrackingController {
   private videoAspect(): number {
     const { videoWidth, videoHeight } = this.video;
     return videoWidth > 0 && videoHeight > 0 ? videoWidth / videoHeight : 4 / 3;
+  }
+
+  private screenAspect(): number {
+    return this.pointer.getViewportAspect() || this.videoAspect();
   }
 
   private resetTracking(): void {
@@ -615,7 +624,13 @@ export class HandTrackingController {
 
   /** Converts landmarks, drops duplicates and assigns detections to tracks. */
   private ingest(result: HandLandmarkerResult, nowMs: number): void {
-    const aspect = this.videoAspect();
+    // The video is shown with object-fit: cover, so a phone crops its sides.
+    // Apply the same crop here or joints drift away from the mirrored hand.
+    const videoAspect = this.videoAspect();
+    const aspect = this.screenAspect();
+    const coverX = Math.max(1, videoAspect / aspect);
+    const coverY = Math.max(1, aspect / videoAspect);
+    depthAspect = Math.max(videoAspect, aspect);
     let count = 0;
     for (let i = 0; i < result.landmarks.length && count < 2; i++) {
       const landmarks = result.landmarks[i];
@@ -624,8 +639,8 @@ export class HandTrackingController {
       for (let k = 0; k < 21; k++) {
         const lm = landmarks[k];
         const joint = detection.joints[k];
-        joint.x = (0.5 - lm.x) * 2;
-        joint.y = (0.5 - lm.y) * 2;
+        joint.x = (0.5 - lm.x) * 2 * coverX;
+        joint.y = (0.5 - lm.y) * 2 * coverY;
         joint.z = clamp(lm.z * DEPTH_GAIN, -1, 1);
       }
       const j = detection.joints;

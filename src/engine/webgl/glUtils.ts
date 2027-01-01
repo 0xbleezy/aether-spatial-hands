@@ -291,6 +291,33 @@ export class Effects extends Batch {
     this.vertex(x + r, y - ry, z - tilt, 1, -1, h, g, k);
     this.vertex(x + r, y + ry, z + tilt, 1, 1, h, g, k);
   }
+  /**
+   * One span of a continuous glowing strip. Unlike beam(), both ends take their
+   * own screen-space offset, so neighbouring spans share edges and never split
+   * apart at bends.
+   */
+  strip(
+    x: number,
+    y: number,
+    z: number,
+    ox: number,
+    oy: number,
+    X: number,
+    Y: number,
+    Z: number,
+    OX: number,
+    OY: number,
+    h: number,
+    g: number,
+  ) {
+    if (this.count >= 49152) return;
+    this.vertex(x - ox, y - oy, z, 0, -1, h, g, 0);
+    this.vertex(x + ox, y + oy, z, 0, 1, h, g, 0);
+    this.vertex(X - OX, Y - OY, Z, 1, -1, h, g, 0);
+    this.vertex(X - OX, Y - OY, Z, 1, -1, h, g, 0);
+    this.vertex(x + ox, y + oy, z, 0, 1, h, g, 0);
+    this.vertex(X + OX, Y + OY, Z, 1, 1, h, g, 0);
+  }
   beam(
     x: number,
     y: number,
