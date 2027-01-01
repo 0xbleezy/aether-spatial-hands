@@ -15,6 +15,7 @@ import { AirSculptor } from './worlds/airSculptor';
 import { BiolumSwarm } from './worlds/biolumSwarm';
 import { EldritchPortal } from './worlds/eldritchPortal';
 import { HoloSynth } from './worlds/holoSynth';
+import { HouseClub } from './worlds/houseClub';
 import { HyperTesseract } from './worlds/hyperTesseract';
 import { PlasmaGalaxy } from './worlds/plasmaGalaxy';
 import { SingularityLens } from './worlds/singularityLens';
@@ -31,6 +32,7 @@ export class SpatialEngine implements SpatialEngineAPI {
   private plasma: PlasmaGalaxy;
   private sculptor: AirSculptor;
   private synth = new HoloSynth();
+  private club = new HouseClub();
   private lab: TelekinesisLab;
   private portal: EldritchPortal;
   private blackhole: SingularityLens;
@@ -252,6 +254,9 @@ export class SpatialEngine implements SpatialEngineAPI {
       case 'biolum':
         this.biolum.update(fx, frame, a, t, dt, vh);
         break;
+      case 'mpk':
+        this.club.update(fx, frame, audio, a, t, dt);
+        break;
     }
 
     if (this.skeleton) handOverlay(fx, frame, a, t);
@@ -294,6 +299,7 @@ export class SpatialEngine implements SpatialEngineAPI {
         this.biolum.draw(this.aspect, this.time, mode);
         break;
       case 'synth':
+      case 'mpk':
         break;
     }
 

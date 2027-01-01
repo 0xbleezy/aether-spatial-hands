@@ -10,6 +10,7 @@ import {
   Flame,
   Hand,
   HelpCircle,
+  KeyboardMusic,
   Move3d,
   Orbit,
   PenTool,
@@ -26,6 +27,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { GestureGuideModal } from './components/GestureGuideModal';
+import { MpkPanel, type MpkFrameHandler } from './components/MpkPanel';
 import { SpatialAudioEngine } from './engine/audio/spatialSynth';
 import { HandTrackingController, type SculptorTouchMode } from './engine/tracking';
 import { createSpatialEngine } from './engine/webgl/SpatialEngine';
@@ -90,6 +92,11 @@ const WORLD_TABS: ReadonlyArray<{
     label: 'Swarm',
     hint: 'Palm lures manta flock · Swipe scatters · Pinch DNA helix · Fist sonar',
   },
+  {
+    id: 'mpk',
+    label: 'House MPK',
+    hint: '',
+  },
 ];
 
 const GHOST_CYCLE: readonly GhostMode[] = ['void', 'ghost', 'mirror'];
@@ -147,6 +154,7 @@ export default function App() {
   const engineRef = useRef<SpatialEngineAPI | null>(null);
   const trackerRef = useRef<HandTrackingController | null>(null);
   const audioRef = useRef<SpatialAudioEngine | null>(null);
+  const mpkFrameRef = useRef<MpkFrameHandler | null>(null);
   const lastFrozenRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -353,6 +361,7 @@ export default function App() {
       const dt = Math.min(Math.max((now - lastTime) * 0.001, 0.001), 0.05);
       lastTime = now;
       const frame = tracker.update(now, dt);
+      mpkFrameRef.current?.(frame);
       const audioSnapshot = audio.update(frame);
       engine?.updateAndRender(frame, audioSnapshot);
     };
@@ -387,6 +396,8 @@ export default function App() {
     audioRef.current?.setWorld(nextWorld);
     trackerRef.current?.getPointerFallback().setActiveWorld(nextWorld);
   }, []);
+
+  const unlockAudio = useCallback(() => audioRef.current?.unlockInUserGesture(), []);
 
   const handleToggleCamera = useCallback(() => {
     audioRef.current?.unlockInUserGesture();
@@ -646,7 +657,11 @@ export default function App() {
           )}
         </div>
 
-        <footer className="hud-bottom">
+        <footer className={`hud-bottom ${world === 'mpk' ? 'hud-bottom--mpk' : ''}`}>
+          {world === 'mpk' && audioRef.current && (
+            <MpkPanel house={audioRef.current.house} unlock={unlockAudio} frameRef={mpkFrameRef} />
+          )}
+
           {/* World-specific quick controls */}
           <div className="world-actions">
             {world === 'plasma' && (
@@ -834,9 +849,9 @@ export default function App() {
             )}
           </div>
 
-          <div className="gesture-hint-bar">{activeTabMeta.hint}</div>
+          {activeTabMeta.hint && <div className="gesture-hint-bar">{activeTabMeta.hint}</div>}
 
-          {/* Floating 8-world (2x4) glass pill dock */}
+          {/* Floating 9-world glass dock: two rows upright, one in landscape */}
           <nav className="world-dock" aria-label="Spatial Worlds">
             {WORLD_TABS.map((tab) => {
               const active = world === tab.id;
@@ -857,6 +872,7 @@ export default function App() {
                   {tab.id === 'blackhole' && <CircleDot size={13} />}
                   {tab.id === 'prism' && <Box size={13} />}
                   {tab.id === 'biolum' && <Waves size={13} />}
+                  {tab.id === 'mpk' && <KeyboardMusic size={13} />}
                   <span>{tab.label}</span>
                 </button>
               );

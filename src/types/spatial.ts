@@ -6,7 +6,8 @@ export type WorldId =
   | 'portal'
   | 'blackhole'
   | 'prism'
-  | 'biolum';
+  | 'biolum'
+  | 'mpk';
 
 export type PolytopeId = 'tesseract' | 'cell24' | 'hyperstar';
 

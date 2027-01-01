@@ -1,3 +1,4 @@
+import { HOUSE_PADS, HouseMpk } from './houseMpk';
 import type {
   AcousticRippleEvent,
   AudioVisualSnapshot,
@@ -411,6 +412,8 @@ function buildGraph(context: AudioContext, scale: ScaleDefinition): Graph {
   };
 }
 
+const MPK_REVERB_FEEDBACK = 0.66;
+
 type AmbientWorld = 'portal' | 'blackhole' | 'prism' | 'biolum';
 
 function isAmbient(world: WorldId): world is AmbientWorld {
@@ -793,6 +796,12 @@ export class SpatialAudioEngine {
   private scaleId: SynthScaleId = 'celestial';
   private world: WorldId = 'plasma';
 
+  /** The MPK world's instrument; it shares this graph's limiter and reverb. */
+  readonly house = new HouseMpk(() => {
+    const graph = this.graph;
+    return graph && { context: graph.context, output: graph.mix, space: graph.space, noise: graph.noise };
+  });
+
   private readonly fingers = Array.from({ length: FINGERS }, createFinger);
   private lastGlobalStrikeMs = -Infinity;
   private rippleId = 0;
@@ -910,6 +919,21 @@ export class SpatialAudioEngine {
       this.drone = approach(this.drone, 0, dt, 0.35);
       this.bend = approach(this.bend, 0, dt, 0.1);
     }
+    this.house.drain((hit) => {
+      const pad = hit.kind === 'pad';
+      const column = pad ? (hit.id % 4) / 3 : ((hit.id + 3) % 13) / 12;
+      snapshot.newRipples.push({
+        id: ++this.rippleId,
+        x: (column * 2 - 1) * 0.8,
+        y: pad ? 0.5 + (hit.id % 8 < 4 ? 0.2 : 0) : 0.78,
+        z: 0,
+        frequency: pad ? 120 : midiToHz(hit.id),
+        noteIndex: pad ? hit.id : 100,
+        intensity: hit.velocity,
+        hue: pad ? HOUSE_PADS[hit.id].hue / 360 : 0.5 + column * 0.35,
+        timestamp: nowMs,
+      });
+    });
     this.updateArc(frame, dt);
     this.updateAmbience(frame, dt);
     this.updateContinuous();
@@ -959,11 +983,13 @@ export class SpatialAudioEngine {
     if (world === this.world) return;
     this.world = world;
     if (world !== 'synth') this.releaseCrystals();
+    if (world !== 'mpk') this.house.halt();
   }
 
   suspend(): void {
     this.suspended = true;
     this.releaseCrystals();
+    this.house.halt();
     this.graph?.context.suspend().catch(() => {});
   }
 
@@ -976,6 +1002,7 @@ export class SpatialAudioEngine {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.house.halt();
     const graph = this.graph;
     this.graph = null;
     if (!graph) return;
@@ -1217,7 +1244,8 @@ export class SpatialAudioEngine {
     graph.drone.level.set(this.drone < 0.003 ? 0 : this.drone * 0.3, t, 0.05);
     graph.reverb.send.set(audible * (0.3 + shimmer * 0.25), t, 0.12);
     graph.reverb.shimmer.set(shimmer * 0.3, t, 0.12);
-    const feedback = Math.min(MAX_FEEDBACK, 0.5 + shimmer * 0.2);
+    const feedback =
+      this.world === 'mpk' ? MPK_REVERB_FEEDBACK : Math.min(MAX_FEEDBACK, 0.5 + shimmer * 0.2);
     for (const control of graph.reverb.feedback) control.set(feedback, t, 0.2);
     graph.reverb.cross.set(-0.5 * feedback, t, 0.2);
   }

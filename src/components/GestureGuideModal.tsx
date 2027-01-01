@@ -74,6 +74,19 @@ const WORLD_GUIDES: Record<WorldId, { title: string; subtitle: string; items: Ge
       { gesture: 'Close Fist / Morph Pill', effect: 'Morphs smoothly between Tesseract (8-cell), 24-Cell, and Hyper-Star.' },
     ],
   },
+  mpk: {
+    title: 'House MPK',
+    subtitle: 'Pads, keys and a groovebox, all synthesized live',
+    items: [
+      { gesture: 'Play', effect: 'Starts the beat. Tap its name to switch between Classic, Deep, Garage and Jackin.' },
+      { gesture: 'Pads & Keys', effect: 'Tap to play, or slide across the keys. Chord mode plays full house chords from one key.' },
+      { gesture: 'Record', effect: 'Plays your pads and keys back as a two-bar loop, snapped to the beat. Keep adding layers.' },
+      { gesture: 'Knobs', effect: 'Drag up or down. Double-tap to reset. Pump sets how hard the kick ducks the keys.' },
+      { gesture: 'Pinch in the Air', effect: 'With the camera on, pinch over any pad, key or knob to play it.' },
+      { gesture: 'Open Palm (Camera)', effect: 'Sweeps a DJ filter: left cuts the highs, right cuts the lows. Without the camera, use the Filter knob.' },
+      { gesture: 'Close Fist (Camera)', effect: 'Starts or stops the beat.' },
+    ],
+  },
   biolum: {
     title: 'Bioluminescent Swarm',
     subtitle: '2,400 living 3D flocking boids & neural tendrils',
@@ -129,7 +142,7 @@ export function GestureGuideModal({ world, onClose }: GestureGuideModalProps) {
         </div>
 
         <p className="guide-footer">
-          Tap <strong>Camera</strong> for 2-hand 21-joint tracking (instant optical-flow warmup while MediaPipe GPU/CPU loads). All 8 worlds also work seamlessly with 1-finger and 2-finger touch.
+          Tap <strong>Camera</strong> for 2-hand 21-joint tracking (instant optical-flow warmup while MediaPipe GPU/CPU loads). All 9 worlds also work seamlessly with 1-finger and 2-finger touch.
         </p>
       </div>
     </div>
