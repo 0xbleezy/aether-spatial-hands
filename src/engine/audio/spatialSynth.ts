@@ -2,6 +2,7 @@ import type {
   AcousticRippleEvent,
   AudioVisualSnapshot,
   HandState,
+  PolytopeId,
   SynthScaleId,
   TrackingFrame,
   Vec3,
@@ -42,7 +43,8 @@ const MAX_CENTS = 200;
 const REVERB_TIMES = [0.0971, 0.1327, 0.1733, 0.2213] as const;
 const REVERB_PANS = [-0.85, 0.85, -0.45, 0.45] as const;
 const MAX_FEEDBACK = 0.7;
-const MASTER_LEVEL = 0.9;
+/** The clipper cannot exceed 0.97, so output is hard-bounded at 0.834. */
+const MASTER_LEVEL = 0.86;
 const MAX_ONE_SHOTS = 14;
 const SPECTRUM_BINS = 32;
 
@@ -174,6 +176,9 @@ class CrystalVoice {
 interface Graph {
   context: AudioContext;
   master: GainNode;
+  mix: GainNode;
+  /** Reverb input that bypasses the synth world's own send. */
+  space: AudioNode;
   sfx: GainNode;
   voices: CrystalVoice[];
   noise: AudioBuffer;
@@ -378,6 +383,8 @@ function buildGraph(context: AudioContext, scale: ScaleDefinition): Graph {
   return {
     context,
     master,
+    mix,
+    space: reverbTone,
     sfx,
     voices,
     noise,
@@ -404,6 +411,380 @@ function buildGraph(context: AudioContext, scale: ScaleDefinition): Graph {
   };
 }
 
+type AmbientWorld = 'portal' | 'blackhole' | 'prism' | 'biolum';
+
+function isAmbient(world: WorldId): world is AmbientWorld {
+  return world === 'portal' || world === 'blackhole' || world === 'prism' || world === 'biolum';
+}
+
+/** Smoothed, normalised performance of the hands; drives every ambience. */
+interface Expression {
+  /** 0..1: a hand is present. */
+  presence: number;
+  /** 0..1: palm speed. */
+  motion: number;
+  pinch: number;
+  /** 0..1: two hands are up, stronger the further apart. */
+  rift: number;
+  /** 0..1: closeness of the nearest palm to the world's centre. */
+  proximity: number;
+  /** -1..1: mean palm position. */
+  x: number;
+  y: number;
+}
+
+/** Overall level of each bed, kept well under the one-shots. */
+const AMBIENT_LEVEL: Record<AmbientWorld, number> = {
+  portal: 0.3,
+  blackhole: 0.34,
+  prism: 0.26,
+  biolum: 0.3,
+};
+
+/** Sparse decaying ticks: embers popping rather than steady hiss. */
+function createCrackle(context: AudioContext): AudioBuffer {
+  const rate = context.sampleRate;
+  const buffer = context.createBuffer(1, Math.ceil(rate * 3.1), rate);
+  const samples = buffer.getChannelData(0);
+  for (let i = 0; i < 150; i++) {
+    const start = Math.floor(Math.random() * (samples.length - rate * 0.03));
+    const level = 0.2 + Math.random() ** 3 * 0.8;
+    const decay = rate * (0.0006 + Math.random() * 0.0042);
+    for (let k = 0; k < decay * 5; k++) {
+      samples[start + k] += (Math.random() * 2 - 1) * level * Math.exp(-k / decay);
+    }
+  }
+  for (let i = 0; i < samples.length; i++) samples[i] = clamp(samples[i], -1, 1);
+  return buffer;
+}
+
+/**
+ * Continuous bed for one world. Built when the world is entered and torn down
+ * after its fade-out, so idle worlds cost the audio thread nothing.
+ */
+class Ambience {
+  private readonly output: GainNode;
+  private readonly send: GainNode;
+  private readonly level: Control;
+  private readonly sources: AudioScheduledSourceNode[] = [];
+  private steer: (e: Expression, t: number) => void = () => {};
+
+  constructor(
+    private readonly graph: Graph,
+    readonly world: AmbientWorld,
+    scale: ScaleDefinition,
+  ) {
+    const { context } = graph;
+    this.output = this.gain(0);
+    this.send = this.gain(world === 'portal' ? 0.16 : 0.34);
+    this.output.connect(graph.mix);
+    this.output.connect(this.send).connect(graph.space);
+    this.level = new Control(this.output.gain);
+    if (world === 'portal') this.buildPortal(context, scale);
+    else if (world === 'blackhole') this.buildBlackHole(scale);
+    else if (world === 'prism') this.buildPrism(scale);
+    else this.buildBiolum(scale);
+  }
+
+  update(e: Expression, t: number): void {
+    this.level.set(AMBIENT_LEVEL[this.world], t, 0.5);
+    this.steer(e, t);
+  }
+
+  /** Fades out, then frees every node. */
+  retire(): void {
+    const t = this.graph.context.currentTime;
+    this.level.set(0, t, 0.22);
+    const [first] = this.sources;
+    if (first) {
+      first.onended = () => {
+        first.onended = null;
+        this.disconnect();
+      };
+    }
+    for (const source of this.sources) source.stop(t + 1.6);
+  }
+
+  /** Immediate teardown, for when the whole context is closing. */
+  dispose(): void {
+    for (const source of this.sources) {
+      source.onended = null;
+      source.stop();
+    }
+    this.disconnect();
+  }
+
+  private disconnect(): void {
+    for (const source of this.sources) source.disconnect();
+    this.output.disconnect();
+    this.send.disconnect();
+  }
+
+  // Patch helpers ------------------------------------------------------------
+
+  private gain(value: number): GainNode {
+    const node = this.graph.context.createGain();
+    node.gain.value = value;
+    return node;
+  }
+
+  private filter(type: BiquadFilterType, frequency: number, q: number): BiquadFilterNode {
+    const node = this.graph.context.createBiquadFilter();
+    node.type = type;
+    node.frequency.value = frequency;
+    node.Q.value = q;
+    return node;
+  }
+
+  private pan(value: number): StereoPannerNode {
+    const node = this.graph.context.createStereoPanner();
+    node.pan.value = value;
+    return node;
+  }
+
+  private tone(type: OscillatorType, frequency: number, cents = 0): OscillatorNode {
+    const node = this.graph.context.createOscillator();
+    node.type = type;
+    node.frequency.value = frequency;
+    node.detune.value = cents;
+    node.start();
+    this.sources.push(node);
+    return node;
+  }
+
+  private loop(buffer: AudioBuffer, rate = 1): AudioBufferSourceNode {
+    const node = this.graph.context.createBufferSource();
+    node.buffer = buffer;
+    node.loop = true;
+    node.playbackRate.value = rate;
+    node.start(0, Math.random() * buffer.duration);
+    this.sources.push(node);
+    return node;
+  }
+
+  /** Slow modulation of any parameter, as `param ± depth`. */
+  private wobble(param: AudioParam, rate: number, depth: number): void {
+    this.tone('sine', rate).connect(this.gain(depth)).connect(param);
+  }
+
+  // Worlds -------------------------------------------------------------------
+
+  /** Sling-ring embers over a warm, rotating mandala drone. */
+  private buildPortal(context: AudioContext, scale: ScaleDefinition): void {
+    const root = midiToHz(scale.drone);
+    const body = this.filter('lowpass', 420, 0);
+    const bodyLevel = this.gain(0.5);
+    for (const [ratio, cents, level, pan, rate] of [
+      [1, 0, 0.34, 0, 0.11],
+      [2, -5, 0.26, -0.6, 0.17],
+      [2, 6, 0.26, 0.6, 0.13],
+      [3, 2, 0.15, 0.35, 0.23],
+      [4, -3, 0.1, -0.35, 0.31],
+      [6, 4, 0.06, 0.1, 0.43],
+    ] as const) {
+      const voice = this.gain(level);
+      // Each harmonic turns at its own rate, like counter-rotating rings.
+      this.wobble(voice.gain, rate, level * 0.45);
+      this.tone('triangle', root * ratio, cents).connect(voice).connect(this.pan(pan)).connect(body);
+    }
+    body.connect(bodyLevel).connect(this.output);
+
+    const crackle = createCrackle(context);
+    const sizzleTone = this.filter('bandpass', 2600, 0.6);
+    const sizzle = this.gain(0);
+    this.loop(crackle).connect(this.pan(-0.55)).connect(sizzleTone);
+    this.loop(crackle, 1.37).connect(this.pan(0.55)).connect(sizzleTone);
+    sizzleTone.connect(sizzle).connect(this.output);
+
+    const fireTone = this.filter('bandpass', 900, 0.5);
+    const fire = this.gain(0);
+    this.loop(this.graph.noise).connect(fireTone).connect(fire).connect(this.output);
+
+    // The rift between two portals sings a beating open fifth.
+    const rift = this.gain(0);
+    this.tone('sine', root * 6, -6).connect(this.gain(0.5)).connect(this.pan(-0.7)).connect(rift);
+    this.tone('sine', root * 6, 7).connect(this.gain(0.5)).connect(this.pan(0.7)).connect(rift);
+    rift.connect(this.output);
+
+    const cutoff = new Control(body.frequency, 0.01);
+    const drone = new Control(bodyLevel.gain);
+    const ember = new Control(sizzle.gain);
+    const emberTone = new Control(sizzleTone.frequency, 0.01);
+    const flame = new Control(fire.gain);
+    const flameTone = new Control(fireTone.frequency, 0.01);
+    const bridge = new Control(rift.gain);
+    this.steer = (e, t) => {
+      const drive = clamp(e.motion + e.rift * 0.45, 0, 1);
+      cutoff.set(380 + 900 * e.presence * 0.4 + 1500 * drive, t, 0.08);
+      drone.set(0.48 + 0.3 * e.presence + 0.2 * drive, t, 0.15);
+      ember.set(0.22 + 0.35 * e.presence + 1.1 * drive, t, 0.05);
+      emberTone.set(2200 + 2600 * drive, t, 0.06);
+      flame.set(0.015 + 0.2 * drive * drive, t, 0.06);
+      flameTone.set(700 + 2100 * e.motion, t, 0.06);
+      bridge.set(0.17 * e.rift, t, 0.15);
+    };
+  }
+
+  /** Cathedral organ at the edge of a horizon: pipes, swell box and air. */
+  private buildBlackHole(scale: ScaleDefinition): void {
+    const root = midiToHz(scale.drone);
+    const box = this.filter('lowpass', 260, 0);
+    const swell = this.gain(0.6);
+    // Semitones above the drone; a suspended, unresolved voicing.
+    for (const [semitones, level, pan, rate] of [
+      [-12, 0.34, 0, 0.05],
+      [0, 0.3, -0.15, 0.07],
+      [7, 0.2, 0.3, 0.06],
+      [12, 0.19, -0.45, 0.083],
+      [14, 0.1, 0.55, 0.057],
+      [19, 0.12, -0.6, 0.071],
+      [24, 0.08, 0.5, 0.09],
+    ] as const) {
+      const pipe = this.gain(level);
+      this.wobble(pipe.gain, rate, level * 0.4);
+      const hz = root * 2 ** (semitones / 12);
+      // A rank of flutes plus a slightly celeste second rank.
+      this.tone('sine', hz).connect(pipe);
+      this.tone('triangle', hz, pan * 9 + 3).connect(this.gain(0.42)).connect(pipe);
+      pipe.connect(this.pan(pan)).connect(box);
+    }
+    box.connect(swell).connect(this.output);
+
+    const halo = this.gain(0);
+    for (const [semitones, cents, pan] of [
+      [31, -4, -0.8],
+      [36, 5, 0.8],
+      [38, 2, 0.2],
+    ] as const) {
+      const voice = this.gain(0.3);
+      this.wobble(voice.gain, 0.16 + Math.abs(pan) * 0.1, 0.2);
+      this.tone('sine', root * 2 ** (semitones / 12), cents)
+        .connect(voice)
+        .connect(this.pan(pan))
+        .connect(halo);
+    }
+    halo.connect(this.output);
+
+    const airTone = this.filter('bandpass', 320, 0.8);
+    const air = this.gain(0);
+    this.loop(this.graph.noise, 0.5).connect(airTone).connect(air).connect(this.output);
+
+    const warmth = new Control(box.frequency, 0.01);
+    const level = new Control(swell.gain);
+    const shimmer = new Control(halo.gain);
+    const wind = new Control(air.gain);
+    const windTone = new Control(airTone.frequency, 0.01);
+    this.steer = (e, t) => {
+      const mass = clamp(e.proximity * 0.6 + e.pinch * 0.45 + e.rift * 0.3, 0, 1);
+      warmth.set(250 * (2400 / 250) ** mass, t, 0.18);
+      level.set(0.55 + 0.4 * mass, t, 0.2);
+      shimmer.set(0.03 + 0.24 * mass, t, 0.25);
+      wind.set(0.02 + 0.12 * e.motion + 0.05 * mass, t, 0.12);
+      windTone.set(260 + 900 * e.motion, t, 0.12);
+    };
+  }
+
+  /** Bowed glass: five scale tones with inharmonic partials, bent by hands. */
+  private buildPrism(scale: ScaleDefinition): void {
+    const tilt = this.filter('lowpass', 2400, 0);
+    const body = this.gain(0.6);
+    const sheen = this.gain(0.1);
+    const detunes: Control[] = [];
+    const ratios = [1, 1, 2, 2, 2];
+    scale.intervals.forEach((interval, i) => {
+      const hz = midiToHz(scale.root + interval) * ratios[i];
+      const side = (i % 2 === 0 ? -1 : 1) * (0.2 + i * 0.15);
+      const voice = this.gain(0.15);
+      this.wobble(voice.gain, 0.09 + i * 0.037, 0.11);
+      const glass = this.tone('sine', hz);
+      const rim = this.tone('sine', hz * 2.756);
+      const pan = this.pan(side);
+      glass.connect(voice);
+      rim.connect(this.gain(0.1)).connect(voice);
+      voice.connect(pan);
+      pan.connect(tilt);
+      pan.connect(sheen);
+      detunes.push(new Control(glass.detune, 0.01), new Control(rim.detune, 0.01));
+    });
+    this.tone('triangle', midiToHz(scale.root - 12)).connect(this.gain(0.16)).connect(tilt);
+    tilt.connect(body).connect(this.output);
+    // High, moving band over the same voices: light sliding along an edge.
+    const edge = this.filter('bandpass', 3400, 4);
+    sheen.connect(edge).connect(this.output);
+
+    const tone = new Control(tilt.frequency, 0.01);
+    const level = new Control(body.gain);
+    const edgeLevel = new Control(sheen.gain);
+    const edgeTone = new Control(edge.frequency, 0.01);
+    this.steer = (e, t) => {
+      for (let i = 0; i < detunes.length; i++) {
+        // Neighbours bend by different amounts, so movement opens the chord.
+        const spread = 0.6 + (i >> 1) * 0.2;
+        const cents = e.presence * (e.x * 26 + e.y * 14) * spread + e.motion * 16 * (i & 2 ? -1 : 1);
+        detunes[i].set(cents, t, 0.09);
+      }
+      tone.set(1500 + 2600 * e.presence * (0.4 + 0.6 * e.motion) + 900 * e.pinch, t, 0.12);
+      level.set(0.5 + 0.25 * e.presence + 0.2 * e.motion, t, 0.15);
+      edgeLevel.set(0.25 + 1.1 * e.motion + 0.5 * e.pinch + 0.3 * e.rift, t, 0.1);
+      edgeTone.set(2600 + 1500 * (e.y + 1) * 0.5 + 1300 * e.motion, t, 0.12);
+    };
+  }
+
+  /** Deep water: a filtered chord that breathes, bubbles and distant sparkle. */
+  private buildBiolum(scale: ScaleDefinition): void {
+    const water = this.filter('lowpass', 620, 2);
+    this.wobble(water.frequency, 0.12, 190);
+    this.wobble(water.frequency, 0.31, 70);
+    const body = this.gain(0.6);
+    for (const [semitones, cents, level, pan] of [
+      [0, 0, 0.26, 0],
+      [12, -8, 0.24, -0.6],
+      [12, 8, 0.24, 0.6],
+      [12 + scale.intervals[2], 3, 0.15, 0.4],
+      [12 + scale.intervals[3], -4, 0.17, -0.3],
+      [24 + scale.intervals[1], 5, 0.09, 0.15],
+    ] as const) {
+      this.tone('triangle', midiToHz(scale.drone + semitones), cents)
+        .connect(this.gain(level))
+        .connect(this.pan(pan))
+        .connect(water);
+    }
+    water.connect(body).connect(this.output);
+
+    const currentTone = this.filter('bandpass', 380, 0.9);
+    this.wobble(currentTone.frequency, 0.19, 120);
+    const current = this.gain(0);
+    this.loop(this.graph.noise, 0.7).connect(currentTone).connect(current).connect(this.output);
+
+    const sparkle = this.gain(0);
+    for (let i = 0; i < 4; i++) {
+      const voice = this.gain(0);
+      // Product of two slow cycles: each tone surfaces only now and then.
+      const swell = this.gain(0.16);
+      this.wobble(swell.gain, 0.21 + i * 0.07, 0.16);
+      this.wobble(voice.gain, 0.13 + i * 0.045, 1);
+      const bell = this.tone('sine', midiToHz(scale.root + 24 + scale.intervals[(i * 2) % 5]));
+      this.wobble(bell.detune, 4.1 + i * 0.6, 9);
+      bell.connect(voice).connect(swell).connect(this.pan((i - 1.5) * 0.5)).connect(sparkle);
+    }
+    sparkle.connect(this.output);
+
+    const depth = new Control(water.frequency, 0.01);
+    const level = new Control(body.gain);
+    const flow = new Control(current.gain);
+    const flowTone = new Control(currentTone.frequency, 0.01);
+    const glitter = new Control(sparkle.gain);
+    this.steer = (e, t) => {
+      const swell = clamp(e.presence * 0.3 + e.motion * 0.75 + e.pinch * 0.3, 0, 1);
+      depth.set(560 + 1100 * swell, t, 0.2);
+      level.set(0.5 + 0.38 * swell, t, 0.22);
+      flow.set(0.05 + 0.34 * e.motion, t, 0.12);
+      flowTone.set(340 + 620 * e.motion, t, 0.12);
+      glitter.set(0.35 + 0.75 * swell + 0.3 * e.rift, t, 0.18);
+    };
+  }
+}
+
 export class SpatialAudioEngine {
   private graph: Graph | null = null;
   private disposed = false;
@@ -425,8 +806,23 @@ export class SpatialAudioEngine {
   private arc = 0;
   private activity = 0;
 
+  private ambience: Ambience | null = null;
+  private readonly expression: Expression = {
+    presence: 0,
+    motion: 0,
+    pinch: 0,
+    rift: 0,
+    proximity: 0,
+    x: 0,
+    y: 0,
+  };
+
   private oneShots = 0;
   private lastCollideMs = -Infinity;
+  private readonly lastPortalMs = { open: -Infinity, implode: -Infinity, rift: -Infinity };
+  private lastSonarMs = -Infinity;
+  /** Envelope of a sounding gravitational-wave chirp, so impact can cut it. */
+  private chirpEnvelope: GainNode | null = null;
 
   private readonly bins = new Uint8Array(64);
   private readonly binEdges = new Uint8Array(SPECTRUM_BINS + 1);
@@ -515,6 +911,7 @@ export class SpatialAudioEngine {
       this.bend = approach(this.bend, 0, dt, 0.1);
     }
     this.updateArc(frame, dt);
+    this.updateAmbience(frame, dt);
     this.updateContinuous();
     this.analyse(dt);
     return snapshot;
@@ -582,6 +979,8 @@ export class SpatialAudioEngine {
     const graph = this.graph;
     this.graph = null;
     if (!graph) return;
+    this.ambience?.dispose();
+    this.ambience = null;
     for (const voice of graph.voices) voice.dispose();
     for (const source of graph.sources) {
       source.stop();
@@ -755,6 +1154,50 @@ export class SpatialAudioEngine {
     graph.arc.tremolo.set(17 + this.arc * 16 + speed * 3, t, 0.05);
   }
 
+  /** Follows the hands and keeps exactly one world's bed alive. */
+  private updateAmbience(frame: TrackingFrame, dt: number): void {
+    const e = this.expression;
+    let count = 0;
+    let speed = 0;
+    let pinch = 0;
+    let proximity = 0;
+    let x = 0;
+    let y = 0;
+    for (let i = 0; i < frame.hands.length; i++) {
+      const hand = frame.hands[i];
+      if (!hand.active) continue;
+      const palm = hand.palmCenter;
+      count++;
+      speed = Math.max(speed, hand.palmSpeed);
+      pinch = Math.max(pinch, hand.pinchStrength);
+      proximity = Math.max(proximity, 1 - Math.hypot(palm.x * 0.7, palm.y) / 1.15);
+      x += palm.x;
+      y += palm.y;
+    }
+    const rift = count > 1 ? clamp(0.35 + frame.twoHandDistance * 0.5, 0, 1) : 0;
+    e.presence = approach(e.presence, count > 0 ? 1 : 0, dt, count > 0 ? 0.18 : 0.6);
+    const motion = clamp(speed / 2.6, 0, 1);
+    e.motion = approach(e.motion, motion, dt, motion > e.motion ? 0.06 : 0.38);
+    e.pinch = approach(e.pinch, pinch, dt, 0.14);
+    e.rift = approach(e.rift, rift, dt, 0.2);
+    e.proximity = approach(e.proximity, clamp(proximity, 0, 1), dt, 0.2);
+    if (count > 0) {
+      e.x = approach(e.x, clamp(x / count, -1, 1), dt, 0.1);
+      e.y = approach(e.y, clamp(y / count, -1, 1), dt, 0.1);
+    }
+
+    const graph = this.live();
+    if (!graph) return;
+    if (this.ambience && this.ambience.world !== this.world) {
+      this.ambience.retire();
+      this.ambience = null;
+    }
+    if (!this.ambience && isAmbient(this.world)) {
+      this.ambience = new Ambience(graph, this.world, SCALES[this.scaleId]);
+    }
+    this.ambience?.update(e, graph.context.currentTime);
+  }
+
   /** Pushes smoothed control state to the audio thread and the snapshot. */
   private updateContinuous(): void {
     const cutoffNorm = clamp(this.openness * 0.62 + this.height * 0.38, 0, 1);
@@ -786,8 +1229,10 @@ export class SpatialAudioEngine {
     snapshot.active = graph !== null;
     if (!graph) {
       // No audio to measure: derive gentle levels from what would be playing.
-      snapshot.bassLevel = approach(snapshot.bassLevel, this.drone * 0.5 + this.arc * 0.3, dt, 0.1);
-      snapshot.midLevel = approach(snapshot.midLevel, this.activity * 0.6, dt, 0.08);
+      const bed = isAmbient(this.world) ? 0.12 + this.expression.motion * 0.4 : 0;
+      const bass = this.drone * 0.5 + this.arc * 0.3 + bed;
+      snapshot.bassLevel = approach(snapshot.bassLevel, bass, dt, 0.1);
+      snapshot.midLevel = approach(snapshot.midLevel, this.activity * 0.6 + bed * 0.7, dt, 0.08);
       snapshot.highLevel = approach(snapshot.highLevel, this.activity * 0.45, dt, 0.06);
       for (let i = 0; i < SPECTRUM_BINS; i++) {
         const band =
@@ -982,5 +1427,157 @@ export class SpatialAudioEngine {
       this.glide(graph, 'sine', 99, 1110, 0.1, 0.8, -0.3, t + 0.02);
       this.sweep(graph, 'bandpass', 320, 6800, 1.8, 0.12, 0.25, 0.8, 0, t);
     }
+  }
+
+  /** Blazing ring ignition, twin-gate rift, or a reversed collapse. */
+  playPortalEvent(kind: 'open' | 'implode' | 'rift', panX = 0, intensity = 1): void {
+    const now = performance.now();
+    if (now - this.lastPortalMs[kind] < 180) return;
+    const graph = this.effects(6);
+    if (!graph) return;
+    this.lastPortalMs[kind] = now;
+    const t = graph.context.currentTime;
+    const power = clamp(intensity, 0.2, 1.5) / 1.5;
+    const scale = SCALES[this.scaleId];
+    if (kind === 'open') {
+      // Two whooshes cross the stereo field while the ring catches fire.
+      this.sweep(graph, 'bandpass', 420, 4800, 1.1, 0.12 + power * 0.2, 0.16, 0.75, panX - 0.5, t);
+      this.sweep(graph, 'highpass', 6800, 2600, 0.7, 0.04 + power * 0.08, 0.05, 0.9, panX + 0.5, t);
+      this.glide(graph, 'triangle', 58, 174, 0.08 + power * 0.14, 0.7, panX, t);
+      for (let i = 0; i < 3; i++) {
+        const hz = midiToHz(noteMidi(scale, i * 2));
+        this.chime(graph, hz, 0.06 + power * 0.06, 1.7, panX + (i - 1) * 0.45, t + 0.14 + i * 0.07);
+      }
+    } else if (kind === 'rift') {
+      this.sweep(graph, 'bandpass', 900, 3400, 5, 0.1 + power * 0.18, 0.25, 1.1, panX - 0.6, t);
+      this.sweep(graph, 'bandpass', 3400, 900, 5, 0.1 + power * 0.18, 0.25, 1.1, panX + 0.6, t);
+      const hz = midiToHz(scale.drone + 12);
+      this.glide(graph, 'triangle', hz, hz * 1.5, 0.1 + power * 0.12, 1.2, panX - 0.3, t);
+      this.glide(graph, 'sine', hz * 2, hz * 3, 0.06 + power * 0.08, 1.3, panX + 0.3, t + 0.03);
+      this.chime(graph, hz * 6, 0.05 + power * 0.05, 1.5, panX, t + 0.1);
+    } else {
+      // Everything is sucked backwards into silence, then the door slams.
+      const slam = t + 0.46;
+      this.sweep(graph, 'bandpass', 300, 5200, 1.3, 0.14 + power * 0.22, 0.44, 0.5, panX, t);
+      this.glide(graph, 'triangle', 110, 660, 0.05 + power * 0.07, 0.5, panX, t);
+      this.glide(graph, 'sine', 170, 34, 0.24 + power * 0.36, 1, panX, slam);
+      this.glide(graph, 'triangle', 320, 66, 0.08 + power * 0.12, 0.6, panX, slam);
+      this.sweep(graph, 'lowpass', 3600, 120, 0.8, 0.12 + power * 0.2, 0.008, 0.9, panX, slam);
+      this.chime(graph, midiToHz(scale.root - 12), 0.05 + power * 0.06, 1.8, panX, slam + 0.02);
+    }
+  }
+
+  /** LIGO-style inspiral, or the collision that ends it. */
+  playGravityMerger(phase: 'chirp' | 'impact', panX = 0, intensity = 1): void {
+    const power = clamp(intensity, 0.2, 1.5) / 1.5;
+    if (phase === 'chirp') {
+      if (this.chirpEnvelope) return;
+      const graph = this.effects(2);
+      if (graph) this.inspiral(graph, panX, power);
+      return;
+    }
+    const live = this.live();
+    if (live && this.chirpEnvelope) {
+      // Coalescence ends the wave, however early the horizons touched.
+      const now = live.context.currentTime;
+      const level = this.chirpEnvelope.gain;
+      level.cancelScheduledValues(now);
+      level.setTargetAtTime(0, now, 0.018);
+      this.chirpEnvelope = null;
+    }
+    const graph = this.effects(6);
+    if (!graph) return;
+    const t = graph.context.currentTime;
+    this.glide(graph, 'sine', 128, 27, 0.34 + power * 0.42, 2.2, panX, t);
+    // An octave up carries the drop on phone speakers.
+    this.glide(graph, 'triangle', 256, 54, 0.14 + power * 0.18, 1.6, panX * 0.5, t);
+    this.sweep(graph, 'lowpass', 2400, 70, 0.9, 0.18 + power * 0.28, 0.012, 2.1, -0.4, t);
+    this.sweep(graph, 'bandpass', 240, 2100, 1.2, 0.05 + power * 0.08, 0.5, 2, 0.4, t + 0.05);
+    // Ringdown: the merged horizon settles in a fading, sinking tone.
+    this.glide(graph, 'sine', 392, 311, 0.07 + power * 0.09, 1.5, panX, t + 0.02);
+    this.chime(graph, midiToHz(SCALES[this.scaleId].root - 12), 0.06, 2.4, -panX, t + 0.12);
+  }
+
+  /** f(t) ~ (tc - t)^(-3/8), with amplitude following f^(2/3). */
+  private inspiral(graph: Graph, panX: number, power: number): void {
+    const { context } = graph;
+    const duration = 2.55;
+    const steps = 160;
+    const frequency = new Float32Array(steps);
+    const octave = new Float32Array(steps);
+    const level = new Float32Array(steps);
+    const peak = 0.1 + power * 0.2;
+    for (let i = 0; i < steps; i++) {
+      const left = 1 - (i / (steps - 1)) * 0.9985;
+      const rise = left ** (-3 / 8);
+      frequency[i] = 46 * rise;
+      octave[i] = 92 * rise;
+      const fade = clamp((steps - 1 - i) / 4, 0, 1) * clamp(i / 12, 0, 1);
+      level[i] = peak * clamp((rise / 11.4) ** (2 / 3) * 1.25, 0, 1) * fade;
+    }
+    const t = context.currentTime;
+    const source = context.createOscillator();
+    const overtone = context.createOscillator();
+    overtone.type = 'triangle';
+    const mixLevel = context.createGain();
+    mixLevel.gain.value = 0.55;
+    source.frequency.setValueCurveAtTime(frequency, t, duration);
+    overtone.frequency.setValueCurveAtTime(octave, t, duration);
+    // Shaped by a separate gain, so the outer envelope is free to be cut.
+    const shape = context.createGain();
+    shape.gain.value = 0;
+    shape.gain.setValueCurveAtTime(level, t, duration);
+    const envelope = context.createGain();
+    source.connect(shape);
+    overtone.connect(mixLevel).connect(shape);
+    shape.connect(envelope);
+    this.chirpEnvelope = envelope;
+    this.launch(graph, source, envelope, panX, t, t + duration + 0.02, overtone);
+    const finished = source.onended;
+    source.onended = (event) => {
+      if (this.chirpEnvelope === envelope) this.chirpEnvelope = null;
+      finished?.call(source, event);
+    };
+  }
+
+  /** Each polytope has its own voicing, rolled through the stereo field. */
+  playPolytopeMorph(polytope: PolytopeId): void {
+    const graph = this.effects(8);
+    if (!graph) return;
+    const t = graph.context.currentTime;
+    const scale = SCALES[this.scaleId];
+    const notes =
+      polytope === 'tesseract'
+        ? [0, 2, 3, 5, 7, 8]
+        : polytope === 'cell24'
+          ? [1, 3, 5, 6, 8, 10]
+          : [10, 8, 7, 5, 9, 12];
+    const step = polytope === 'hyperstar' ? 0.048 : 0.062;
+    notes.forEach((note, i) => {
+      const hz = midiToHz(noteMidi(scale, note) + 12);
+      this.chime(graph, hz, 0.1 - i * 0.007, 1.2 + i * 0.16, (i % 2 ? 1 : -1) * (0.2 + i * 0.12), t + i * step);
+    });
+    this.sweep(graph, 'bandpass', 1800, 8200, 3, 0.09, 0.22, 0.85, -0.3, t);
+    const root = midiToHz(scale.root - 12);
+    this.glide(graph, 'triangle', root, root * 1.5, 0.11, 1, 0, t);
+  }
+
+  /** One deep ping, its returning echoes, and a shimmering tail. */
+  playSonarPulse(panX = 0, intensity = 1): void {
+    const now = performance.now();
+    if (now - this.lastSonarMs < 160) return;
+    const graph = this.effects(6);
+    if (!graph) return;
+    this.lastSonarMs = now;
+    const t = graph.context.currentTime;
+    const power = clamp(intensity, 0.2, 1.5) / 1.5;
+    const ping = midiToHz(noteMidi(SCALES[this.scaleId], 3));
+    const level = 0.12 + power * 0.2;
+    this.glide(graph, 'sine', ping * 1.012, ping * 0.985, level, 2.6, panX, t);
+    this.glide(graph, 'triangle', ping / 4, ping / 8, level * 0.8, 0.9, panX, t);
+    this.glide(graph, 'sine', ping, ping * 0.975, level * 0.38, 1.9, -panX - 0.35, t + 0.42);
+    this.glide(graph, 'sine', ping * 0.995, ping * 0.97, level * 0.17, 1.6, 0.5 - panX, t + 0.86);
+    this.chime(graph, ping * 2, level * 0.22, 2.4, panX + 0.4, t + 0.05);
+    this.chime(graph, ping * 3, level * 0.13, 2, panX - 0.4, t + 0.12);
   }
 }

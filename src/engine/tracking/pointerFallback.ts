@@ -13,6 +13,8 @@ export type SculptorTouchMode = 'draw' | 'orbit';
 export type OrbitDeltaCallback = (dx: number, dy: number, zoomDelta: number) => void;
 
 const HOLD_TO_PINCH_MS = 380;
+/** The swarm's helix nest is its signature move, so it engages a beat sooner. */
+const HOLD_TO_NEST_MS = 360;
 const DOUBLE_TAP_MS = 320;
 const DOUBLE_TAP_RADIUS = 0.2;
 const TAP_MAX_MS = 260;
@@ -29,6 +31,11 @@ const SAMPLE_COUNT = 12;
 const VELOCITY_WINDOW_MS = 90;
 const VELOCITY_STALE_MS = 70;
 const UI_SELECTOR = 'button,a,input,select,textarea,label,[role="button"],[data-no-track]';
+
+/** Worlds where a double tap is a fist. */
+function isFistWorld(world: WorldId): boolean {
+  return world !== 'sculptor' && world !== 'telekinesis';
+}
 
 /** Ring buffer of pointer samples with a least-squares velocity estimate. */
 class VelocityEstimator {
@@ -391,10 +398,23 @@ export class PointerFallbackController {
     let anchor = 0;
 
     switch (this.world) {
-      case 'plasma': {
+      // One finger is an open hand: portals charge, discs tilt, the polytope
+      // spins, the flock follows. Holding still (or the right button) pinches:
+      // the portal is carried, jets fire, hyperspace turns, the helix forms.
+      // Two fingers are always two open hands, so paired effects can engage.
+      case 'plasma':
+      case 'portal':
+      case 'blackhole':
+      case 'prism':
+      case 'biolum': {
         const alone = this.slots[0].pointerId === null || this.slots[1].pointerId === null;
-        if (alone && stillMs > HOLD_TO_PINCH_MS) slot.heldPinch = true;
-        if (!alone) slot.heldPinch = false;
+        const holdMs = this.world === 'biolum' ? HOLD_TO_NEST_MS : HOLD_TO_PINCH_MS;
+        if (alone && stillMs > holdMs) slot.heldPinch = true;
+        if (!alone) {
+          slot.heldPinch = false;
+          // Lifting the other finger must not instantly read as a long hold.
+          if (this.world !== 'plasma') slot.stillSinceMs = nowMs;
+        }
         if (slot.heldPinch || slot.modifier) gesture = 'pinch';
         anchor = gesture === 'pinch' ? 1 : 0;
         break;
@@ -499,7 +519,7 @@ export class PointerFallbackController {
       ? other.hand.state.handedness === 'Right'
         ? 'Left'
         : 'Right'
-      : this.world === 'synth' || x >= 0
+      : this.world === 'synth' || this.world === 'prism' || x >= 0
         ? 'Right'
         : 'Left';
     slot.hand.reset();
@@ -524,7 +544,7 @@ export class PointerFallbackController {
       this.distance(x - this.lastTapX, y - this.lastTapY) < DOUBLE_TAP_RADIUS;
     this.lastTapMs = -Infinity;
     if (!doubleTap) return;
-    if (this.world === 'plasma' || this.world === 'synth') {
+    if (isFistWorld(this.world)) {
       this.triggerVirtualFistPulse();
     } else if (this.world === 'telekinesis') {
       slot.openPalm = true;

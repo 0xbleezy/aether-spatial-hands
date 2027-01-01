@@ -1,15 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AudioWaveform,
+  Box,
   Camera,
   CameraOff,
+  CircleDot,
   Download,
   Eye,
+  Flame,
   Hand,
   HelpCircle,
   Move3d,
   Orbit,
   PenTool,
+  Radio,
+  RefreshCw,
   RotateCcw,
   Snowflake,
   Sparkles,
@@ -17,6 +22,7 @@ import {
   Undo2,
   Volume2,
   VolumeX,
+  Waves,
   Zap,
 } from 'lucide-react';
 import { GestureGuideModal } from './components/GestureGuideModal';
@@ -24,8 +30,13 @@ import { SpatialAudioEngine } from './engine/audio/spatialSynth';
 import { HandTrackingController, type SculptorTouchMode } from './engine/tracking';
 import { createSpatialEngine } from './engine/webgl/SpatialEngine';
 import type {
+  BiolumStateInfo,
+  BlackHoleStateInfo,
   CameraStatus,
   GhostMode,
+  PolytopeId,
+  PortalStateInfo,
+  PrismStateInfo,
   SculptorPaletteId,
   SculptorStateInfo,
   SpatialEngineAPI,
@@ -59,6 +70,26 @@ const WORLD_TABS: ReadonlyArray<{
     label: 'Physics',
     hint: 'Pinch to grab & fling · 2 hands scale/explode · Open palm freezes time',
   },
+  {
+    id: 'portal',
+    label: 'Portal',
+    hint: 'Swirl to open Sling-Ring · 2 hands link wormholes · Fist implodes',
+  },
+  {
+    id: 'blackhole',
+    label: 'Gravity',
+    hint: 'Palm tilts disk · Pinch fires gamma jets · 2 hands merge singularities',
+  },
+  {
+    id: 'prism',
+    label: '4D Prism',
+    hint: 'Right hand spins 3D · Left / pinch rotates 4th dimension · Fist morphs',
+  },
+  {
+    id: 'biolum',
+    label: 'Swarm',
+    hint: 'Palm lures manta flock · Swipe scatters · Pinch DNA helix · Fist sonar',
+  },
 ];
 
 const GHOST_CYCLE: readonly GhostMode[] = ['void', 'ghost', 'mirror'];
@@ -82,6 +113,12 @@ const SYNTH_SCALES: ReadonlyArray<{ id: SynthScaleId; label: string }> = [
   { id: 'zen', label: 'Zen' },
   { id: 'cyber', label: 'Cyber' },
 ];
+
+const POLYTOPE_LABELS: Record<PolytopeId, string> = {
+  tesseract: 'Tesseract',
+  cell24: '24-Cell',
+  hyperstar: 'Hyper-Star',
+};
 
 function statusPresentation(status: CameraStatus): { label: string; dotClass: string } {
   switch (status) {
@@ -130,6 +167,22 @@ export default function App() {
     crystalCount: 14,
     grabbedCount: 0,
   });
+  const [portalInfo, setPortalInfo] = useState<PortalStateInfo>({
+    activePortals: 1,
+    riftEnergy: 0,
+  });
+  const [blackHoleInfo, setBlackHoleInfo] = useState<BlackHoleStateInfo>({
+    mergerActive: false,
+    binaryCount: 1,
+  });
+  const [prismInfo, setPrismInfo] = useState<PrismStateInfo>({
+    polytope: 'tesseract',
+    auto4D: true,
+  });
+  const [biolumInfo, setBiolumInfo] = useState<BiolumStateInfo>({
+    splitColonies: false,
+    flockSpeed: 0,
+  });
   const [synthScale, setSynthScale] = useState<SynthScaleId>('celestial');
   const [showGuide, setShowGuide] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -157,7 +210,6 @@ export default function App() {
     const canvas = canvasRef.current;
     if (!video || !canvas) return;
 
-    // Older iOS WebKit requires the attribute explicitly on the DOM node.
     video.setAttribute('webkit-playsinline', 'true');
     video.setAttribute('playsinline', 'true');
     video.muted = true;
@@ -203,6 +255,30 @@ export default function App() {
             }
             setTelekinesisInfo(info);
           },
+          onPortalEvent: (kind, pos, intensity) => {
+            audio.playPortalEvent(kind, pos.x, intensity);
+          },
+          onGravityMerger: (pos, phase, intensity) => {
+            audio.playGravityMerger(phase, pos.x, intensity);
+          },
+          onPolytopeMorph: (polytope) => {
+            audio.playPolytopeMorph(polytope);
+          },
+          onSonarPulse: (origin, intensity) => {
+            audio.playSonarPulse(origin.x, intensity);
+          },
+          onPortalChange: (info) => {
+            setPortalInfo(info);
+          },
+          onBlackHoleChange: (info) => {
+            setBlackHoleInfo(info);
+          },
+          onPrismChange: (info) => {
+            setPrismInfo(info);
+          },
+          onBiolumChange: (info) => {
+            setBiolumInfo(info);
+          },
         },
       );
       engineRef.current = engine;
@@ -225,13 +301,11 @@ export default function App() {
     });
     const detachPointer = pointer.attach(canvas);
 
-    // Unlock WebAudio synchronously on first interaction with the playground canvas.
     const onCanvasInteract = () => {
       audio.unlockInUserGesture();
     };
     canvas.addEventListener('pointerdown', onCanvasInteract, { passive: true });
 
-    // ResizeObserver avoids any per-frame getBoundingClientRect() reflows.
     const syncCanvasSize = () => {
       const w = canvas.clientWidth || window.innerWidth;
       const h = canvas.clientHeight || window.innerHeight;
@@ -254,7 +328,6 @@ export default function App() {
     window.addEventListener('resize', syncCanvasSize, { passive: true });
     window.addEventListener('orientationchange', syncCanvasSize, { passive: true });
 
-    // Strict iOS Safari lifecycle: hard-release camera tracks & suspend audio on hide/pagehide.
     const handleVisibilityChange = () => {
       if (document.hidden) {
         if (tracker.isCameraRunning() || tracker.getStatus() === 'starting') {
@@ -315,7 +388,6 @@ export default function App() {
     trackerRef.current?.getPointerFallback().setActiveWorld(nextWorld);
   }, []);
 
-  // CRITICAL iOS SAFARI RULE: Invoke startCameraInUserGesture synchronously on tap (no await before getUserMedia).
   const handleToggleCamera = useCallback(() => {
     audioRef.current?.unlockInUserGesture();
     const tracker = trackerRef.current;
@@ -420,6 +492,41 @@ export default function App() {
   const handleResetCrystals = useCallback(() => {
     audioRef.current?.unlockInUserGesture();
     engineRef.current?.telekinesisReset();
+  }, []);
+
+  const handlePortalConjure = useCallback(() => {
+    audioRef.current?.unlockInUserGesture();
+    engineRef.current?.portalConjureDemo();
+  }, []);
+
+  const handlePortalImplode = useCallback(() => {
+    audioRef.current?.unlockInUserGesture();
+    engineRef.current?.portalImplode();
+  }, []);
+
+  const handleBlackHoleMerger = useCallback(() => {
+    audioRef.current?.unlockInUserGesture();
+    engineRef.current?.blackHoleTriggerMerger();
+  }, []);
+
+  const handlePrismMorph = useCallback(() => {
+    audioRef.current?.unlockInUserGesture();
+    engineRef.current?.prismCyclePolytope();
+  }, []);
+
+  const handlePrismAuto4D = useCallback(() => {
+    audioRef.current?.unlockInUserGesture();
+    engineRef.current?.prismToggleAuto4D();
+  }, []);
+
+  const handleBiolumSonar = useCallback(() => {
+    audioRef.current?.unlockInUserGesture();
+    engineRef.current?.biolumSonarPulse();
+  }, []);
+
+  const handleBiolumColonies = useCallback(() => {
+    audioRef.current?.unlockInUserGesture();
+    engineRef.current?.biolumToggleColonies();
   }, []);
 
   const statusUI = statusPresentation(cameraStatus);
@@ -644,11 +751,92 @@ export default function App() {
                 </button>
               </>
             )}
+
+            {world === 'portal' && (
+              <>
+                <button
+                  type="button"
+                  className={`action-chip ${portalInfo.activePortals >= 2 ? 'action-chip--active' : ''}`}
+                  onClick={handlePortalConjure}
+                  aria-label="Conjure dual linked Eldritch portals"
+                >
+                  <Flame size={13} />
+                  <span>Dual Portals</span>
+                </button>
+                <button
+                  type="button"
+                  className="action-chip"
+                  onClick={handlePortalImplode}
+                  aria-label="Implode active portals"
+                >
+                  <Zap size={13} />
+                  <span>Implode</span>
+                </button>
+              </>
+            )}
+
+            {world === 'blackhole' && (
+              <button
+                type="button"
+                className={`action-chip ${blackHoleInfo.mergerActive ? 'action-chip--active' : ''}`}
+                onClick={handleBlackHoleMerger}
+                aria-label="Trigger binary black hole merger"
+              >
+                <CircleDot size={13} />
+                <span>{blackHoleInfo.mergerActive ? 'Merging…' : 'Binary Merger'}</span>
+              </button>
+            )}
+
+            {world === 'prism' && (
+              <>
+                <button
+                  type="button"
+                  className="action-chip"
+                  onClick={handlePrismMorph}
+                  aria-label={`Morph 4D polytope, current: ${POLYTOPE_LABELS[prismInfo.polytope]}`}
+                >
+                  <Box size={13} />
+                  <span>{POLYTOPE_LABELS[prismInfo.polytope]}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`action-chip ${prismInfo.auto4D ? 'action-chip--active' : ''}`}
+                  onClick={handlePrismAuto4D}
+                  aria-pressed={prismInfo.auto4D}
+                >
+                  <RefreshCw size={13} />
+                  <span>Auto 4D</span>
+                </button>
+              </>
+            )}
+
+            {world === 'biolum' && (
+              <>
+                <button
+                  type="button"
+                  className="action-chip"
+                  onClick={handleBiolumSonar}
+                  aria-label="Emit bioluminescent sonar wave"
+                >
+                  <Radio size={13} />
+                  <span>Sonar</span>
+                </button>
+                <button
+                  type="button"
+                  className={`action-chip ${biolumInfo.splitColonies ? 'action-chip--active' : ''}`}
+                  onClick={handleBiolumColonies}
+                  aria-pressed={biolumInfo.splitColonies}
+                >
+                  <Waves size={13} />
+                  <span>{biolumInfo.splitColonies ? 'Rivals On' : 'Split Colonies'}</span>
+                </button>
+              </>
+            )}
           </div>
 
           <div className="gesture-hint-bar">{activeTabMeta.hint}</div>
 
-          {/* Floating 4-world glass pill switcher */}
+          {/* Floating 8-world (2x4) glass pill dock */}
           <nav className="world-dock" aria-label="Spatial Worlds">
             {WORLD_TABS.map((tab) => {
               const active = world === tab.id;
@@ -661,10 +849,14 @@ export default function App() {
                   onClick={() => handleSelectWorld(tab.id)}
                   aria-current={active ? 'page' : undefined}
                 >
-                  {tab.id === 'plasma' && <Sparkles size={14} />}
-                  {tab.id === 'sculptor' && <PenTool size={14} />}
-                  {tab.id === 'synth' && <AudioWaveform size={14} />}
-                  {tab.id === 'telekinesis' && <Orbit size={14} />}
+                  {tab.id === 'plasma' && <Sparkles size={13} />}
+                  {tab.id === 'sculptor' && <PenTool size={13} />}
+                  {tab.id === 'synth' && <AudioWaveform size={13} />}
+                  {tab.id === 'telekinesis' && <Orbit size={13} />}
+                  {tab.id === 'portal' && <Flame size={13} />}
+                  {tab.id === 'blackhole' && <CircleDot size={13} />}
+                  {tab.id === 'prism' && <Box size={13} />}
+                  {tab.id === 'biolum' && <Waves size={13} />}
                   <span>{tab.label}</span>
                 </button>
               );

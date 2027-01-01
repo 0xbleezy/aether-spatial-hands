@@ -1,4 +1,14 @@
-export type WorldId = 'plasma' | 'sculptor' | 'synth' | 'telekinesis';
+export type WorldId =
+  | 'plasma'
+  | 'sculptor'
+  | 'synth'
+  | 'telekinesis'
+  | 'portal'
+  | 'blackhole'
+  | 'prism'
+  | 'biolum';
+
+export type PolytopeId = 'tesseract' | 'cell24' | 'hyperstar';
 
 export type GhostMode = 'void' | 'ghost' | 'mirror';
 
@@ -148,12 +158,40 @@ export interface TelekinesisStateInfo {
   grabbedCount: number;
 }
 
+export interface PortalStateInfo {
+  activePortals: number;
+  riftEnergy: number;
+}
+
+export interface BlackHoleStateInfo {
+  mergerActive: boolean;
+  binaryCount: number;
+}
+
+export interface PrismStateInfo {
+  polytope: PolytopeId;
+  auto4D: boolean;
+}
+
+export interface BiolumStateInfo {
+  splitColonies: boolean;
+  flockSpeed: number;
+}
+
 export interface EngineCallbacks {
   onSupernova?: (origin: Vec3, intensity: number) => void;
   onCrystalCollide?: (pos: Vec3, impulse: number, hue: number) => void;
   onCrystalExplode?: (pos: Vec3, hue: number) => void;
   onSculptorChange?: (info: SculptorStateInfo) => void;
   onTelekinesisChange?: (info: TelekinesisStateInfo) => void;
+  onPortalEvent?: (kind: 'open' | 'implode' | 'rift', pos: Vec3, intensity: number) => void;
+  onGravityMerger?: (pos: Vec3, phase: 'chirp' | 'impact', intensity: number) => void;
+  onPolytopeMorph?: (polytope: PolytopeId) => void;
+  onSonarPulse?: (origin: Vec3, intensity: number) => void;
+  onPortalChange?: (info: PortalStateInfo) => void;
+  onBlackHoleChange?: (info: BlackHoleStateInfo) => void;
+  onPrismChange?: (info: PrismStateInfo) => void;
+  onBiolumChange?: (info: BiolumStateInfo) => void;
 }
 
 export interface EngineConfig {
@@ -174,6 +212,13 @@ export interface SpatialEngineAPI {
   sculptorOrbitDelta(dx: number, dy: number, zoomDelta?: number): void;
   telekinesisReset(): void;
   telekinesisToggleFreeze(): void;
+  portalConjureDemo(): void;
+  portalImplode(): void;
+  blackHoleTriggerMerger(): void;
+  prismCyclePolytope(): void;
+  prismToggleAuto4D(): void;
+  biolumSonarPulse(): void;
+  biolumToggleColonies(): void;
   exportPNG(): string | null;
   updateAndRender(frame: TrackingFrame, audio: AudioVisualSnapshot): void;
   resize(cssWidth: number, cssHeight: number): void;

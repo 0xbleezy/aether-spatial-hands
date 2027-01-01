@@ -44,6 +44,47 @@ const WORLD_GUIDES: Record<WorldId, { title: string; subtitle: string; items: Ge
       { gesture: 'Open Palm / Freeze Pill', effect: 'Engages cryo Time-Freeze across the entire physics chamber.' },
     ],
   },
+  portal: {
+    title: 'Eldritch Sling-Ring Portals',
+    subtitle: '7,500 ballistic sparks & linked cosmic wormholes',
+    items: [
+      { gesture: 'Swirl Hand / Drag', effect: 'Charges & widens a blazing golden Sling-Ring portal with parallax mirror-dimension interior.' },
+      { gesture: 'Pinch / Hold', effect: 'Grabs, moves, and tilts the Eldritch portal & sacred mandala runes in 3D.' },
+      { gesture: 'Two Hands / 2 Fingers', effect: 'Conjures dual linked Golden + Astral portals — sparks teleport from one ring out the other!' },
+      { gesture: 'Close Fist / Double-Tap', effect: 'Implodes the portal in a collapsing arcane shockwave.' },
+    ],
+  },
+  blackhole: {
+    title: 'Relativistic Singularity Lens',
+    subtitle: 'Real-time GLSL gravitational lensing & binary merger',
+    items: [
+      { gesture: 'Open Palm / Drag', effect: 'Positions the singularity and tilts the Doppler-beamed accretion disk in 3D.' },
+      { gesture: 'Pinch / Hold', effect: 'Amplifies mass & Schwarzschild radius, firing relativistic polar gamma-ray jets.' },
+      { gesture: 'Bring Two Hands Together / 2 Fingers', effect: 'Triggers a Binary Black Hole Merger with LIGO chirp, gravitational waves & Hawking flash!' },
+      { gesture: 'Close Fist / Merge Pill', effect: 'Launches an autonomous binary black-hole inspiral & merger right at center.' },
+    ],
+  },
+  prism: {
+    title: '4D Hypercube Tesseract',
+    subtitle: 'True 4-dimensional polytopes & thin-film iridescence',
+    items: [
+      { gesture: 'Right Hand / 1-Finger Drag', effect: 'Rotates the 4D polytope in 3D space (XY, YZ, XZ) with silky inertia.' },
+      { gesture: 'Left Hand / Pinch / 2nd Finger', effect: 'Rotates through the 4TH DIMENSION (XW, YW, ZW) — turning the hypercube inside-out!' },
+      { gesture: 'Two Hands Stretch', effect: 'Warps 4D stereographic focal depth, hyper-inverting the geometry through infinity.' },
+      { gesture: 'Close Fist / Morph Pill', effect: 'Morphs smoothly between Tesseract (8-cell), 24-Cell, and Hyper-Star.' },
+    ],
+  },
+  biolum: {
+    title: 'Bioluminescent Swarm',
+    subtitle: '2,400 living 3D flocking boids & neural tendrils',
+    items: [
+      { gesture: 'Open Palm / Gentle Drag', effect: 'Lures glowing manta organisms into flowing 3D murmuration ribbons around all 5 fingertips.' },
+      { gesture: 'Fast Hand Swipe', effect: 'Sends a cascading predator scatter & dinoflagellate flash wave through the flock.' },
+      { gesture: 'Pinch / Hold', effect: 'Locks the swarm into a shimmering 3D DNA double-helix vortex nest.' },
+      { gesture: 'Two Hands / Rival Pill', effect: 'Splits into rival Cyan vs. Coral colonies woven with 10-fingertip neural synapse tendrils.' },
+      { gesture: 'Close Fist / Sonar Pill', effect: 'Emits a deep-ocean bioluminescent sonar wave lighting up every organism.' },
+    ],
+  },
 };
 
 interface GestureGuideModalProps {
@@ -88,7 +129,7 @@ export function GestureGuideModal({ world, onClose }: GestureGuideModalProps) {
         </div>
 
         <p className="guide-footer">
-          Tap <strong>Camera</strong> for 2-hand 21-joint tracking (instant optical-flow warmup while MediaPipe GPU/CPU loads). Every world also works seamlessly with 1-finger and 2-finger touch.
+          Tap <strong>Camera</strong> for 2-hand 21-joint tracking (instant optical-flow warmup while MediaPipe GPU/CPU loads). All 8 worlds also work seamlessly with 1-finger and 2-finger touch.
         </p>
       </div>
     </div>

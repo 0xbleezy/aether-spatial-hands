@@ -383,19 +383,19 @@ button.glass-pill:disabled {
   text-overflow: ellipsis;
 }
 
-/* Main floating 4-world glass pill bar */
+/* Main floating 8-world (2x4) glass pill dock */
 .world-dock {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 4px;
-  width: min(404px, 100%);
-  padding: 4px;
-  border-radius: 999px;
-  background: rgba(10, 13, 25, 0.68);
+  width: min(408px, 100%);
+  padding: 5px;
+  border-radius: 22px;
+  background: rgba(10, 13, 25, 0.72);
   border: 1px solid var(--glass-border-strong);
   backdrop-filter: blur(22px) saturate(180%);
   -webkit-backdrop-filter: blur(22px) saturate(180%);
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.14);
   pointer-events: auto;
 }
 
@@ -404,19 +404,20 @@ button.glass-pill:disabled {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  height: 40px;
-  padding: 0 8px;
+  gap: 4px;
+  height: 34px;
+  padding: 0 6px;
   border: 1px solid transparent;
-  border-radius: 999px;
+  border-radius: 16px;
   background: transparent;
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
   appearance: none;
   outline: none;
+  white-space: nowrap;
   transition: color 180ms ease, background 200ms ease, border-color 200ms ease, box-shadow 200ms ease, transform 130ms ease;
 }
 
@@ -431,25 +432,49 @@ button.glass-pill:disabled {
 .world-tab--active[data-world='plasma'] {
   background: linear-gradient(135deg, rgba(94, 242, 255, 0.24), rgba(146, 86, 255, 0.26));
   border-color: rgba(94, 242, 255, 0.5);
-  box-shadow: 0 0 20px rgba(94, 242, 255, 0.22);
+  box-shadow: 0 0 18px rgba(94, 242, 255, 0.22);
 }
 
 .world-tab--active[data-world='sculptor'] {
   background: linear-gradient(135deg, rgba(255, 94, 219, 0.26), rgba(255, 168, 76, 0.24));
   border-color: rgba(255, 118, 224, 0.52);
-  box-shadow: 0 0 20px rgba(255, 94, 219, 0.24);
+  box-shadow: 0 0 18px rgba(255, 94, 219, 0.24);
 }
 
 .world-tab--active[data-world='synth'] {
   background: linear-gradient(135deg, rgba(77, 247, 184, 0.24), rgba(78, 178, 255, 0.24));
   border-color: rgba(77, 247, 184, 0.52);
-  box-shadow: 0 0 20px rgba(77, 247, 184, 0.22);
+  box-shadow: 0 0 18px rgba(77, 247, 184, 0.22);
 }
 
 .world-tab--active[data-world='telekinesis'] {
   background: linear-gradient(135deg, rgba(125, 155, 255, 0.28), rgba(94, 242, 255, 0.22));
   border-color: rgba(135, 165, 255, 0.54);
-  box-shadow: 0 0 20px rgba(125, 155, 255, 0.24);
+  box-shadow: 0 0 18px rgba(125, 155, 255, 0.24);
+}
+
+.world-tab--active[data-world='portal'] {
+  background: linear-gradient(135deg, rgba(255, 166, 48, 0.3), rgba(255, 86, 48, 0.26));
+  border-color: rgba(255, 188, 78, 0.62);
+  box-shadow: 0 0 18px rgba(255, 152, 48, 0.28);
+}
+
+.world-tab--active[data-world='blackhole'] {
+  background: linear-gradient(135deg, rgba(255, 128, 56, 0.28), rgba(92, 178, 255, 0.26));
+  border-color: rgba(255, 170, 102, 0.58);
+  box-shadow: 0 0 18px rgba(255, 134, 66, 0.26);
+}
+
+.world-tab--active[data-world='prism'] {
+  background: linear-gradient(135deg, rgba(188, 108, 255, 0.3), rgba(76, 236, 255, 0.26));
+  border-color: rgba(196, 140, 255, 0.6);
+  box-shadow: 0 0 18px rgba(188, 108, 255, 0.26);
+}
+
+.world-tab--active[data-world='biolum'] {
+  background: linear-gradient(135deg, rgba(36, 242, 208, 0.28), rgba(255, 96, 152, 0.24));
+  border-color: rgba(64, 246, 218, 0.58);
+  box-shadow: 0 0 18px rgba(36, 242, 208, 0.24);
 }
 
 /* Gesture Guide Modal */
